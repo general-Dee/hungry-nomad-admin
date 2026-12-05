@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabaseClient';
 import { useAdminAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { useRouter } from 'next/navigation';
+import { adminApi } from '@/lib/adminApi';
 import { Copy, Eye } from '@phosphor-icons/react';
 import Dialog from '@/components/ui/Dialog';
 
@@ -62,6 +63,9 @@ export default function OrdersPage() {
   const [viewingOrderId, setViewingOrderId] = useState<number | null>(null);
   const [orderItems, setOrderItems] = useState<OrderItem[]>([]);
   const [orderItemsLoading, setOrderItemsLoading] = useState(false);
+  // Orders whose customer confirmation email failed (from the shop); empty when not set up.
+  const [emailFailures, setEmailFailures] = useState<Record<string, { reason: string; failed_at: string }>>({});
+  const [resendingId, setResendingId] = useState<number | null>(null);
 
   useEffect(() => {
     if (isLoading) return;
@@ -99,7 +103,32 @@ export default function OrdersPage() {
     };
   }, [viewingOrderId, showToast]);
 
+  async function fetchEmailFailures() {
+    try {
+      const res = await fetch('/api/admin/email-failures', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { failures?: { order_id: string; reason: string; failed_at: string }[] };
+      setEmailFailures(Object.fromEntries((data.failures || []).map((f) => [f.order_id, { reason: f.reason, failed_at: f.failed_at }])));
+    } catch {
+      /* indicator is best-effort */
+    }
+  }
+
+  async function resendConfirmation(orderId: number) {
+    setResendingId(orderId);
+    try {
+      await adminApi(`/api/admin/orders/${orderId}/resend-confirmation`, 'POST', {});
+      showToast(`Confirmation email resent for order #${orderId}`, 'success');
+      fetchEmailFailures();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not resend the email', 'error');
+    } finally {
+      setResendingId(null);
+    }
+  }
+
   async function fetchOrders() {
+    fetchEmailFailures();
     const { data, error } = await supabase
       .from('orders')
       .select('id, customer_name, customer_phone, customer_email, customer_address, delivery_lga, customer_note, total_amount, status, created_at')
@@ -294,7 +323,12 @@ export default function OrdersPage() {
                     <div className="text-muted" style={{ fontSize: 12 }}>{order.customer_phone}</div>
                   </td>
                   <td style={{ textAlign: 'right' }}>₦{order.total_amount.toLocaleString()}</td>
-                  <td><span className={statusConfig[order.status]?.tagClass || 'tag tag-neutral'}>{statusConfig[order.status]?.label || order.status}</span></td>
+                  <td>
+                    <span className={statusConfig[order.status]?.tagClass || 'tag tag-neutral'}>{statusConfig[order.status]?.label || order.status}</span>
+                    {emailFailures[String(order.id)] && (
+                      <span className="tag tag-accent-2" title={emailFailures[String(order.id)].reason} style={{ marginLeft: 6 }}>Email failed</span>
+                    )}
+                  </td>
                   <td style={{ opacity: 0.65 }}>{new Date(order.created_at).toLocaleDateString()}</td>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -422,6 +456,20 @@ export default function OrdersPage() {
                   <option key={status} value={status}>{statusConfig[status]?.label || status}</option>
                 ))}
               </select>
+              {emailFailures[String(viewingOrder.id)] && (
+                <div style={{ marginTop: 'var(--space-3)' }}>
+                  <p style={{ fontSize: 13 }}>Confirmation email failed: {emailFailures[String(viewingOrder.id)].reason}</p>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={resendingId === viewingOrder.id}
+                    onClick={() => resendConfirmation(viewingOrder.id)}
+                    style={{ marginTop: 6 }}
+                  >
+                    {resendingId === viewingOrder.id ? 'Sending…' : 'Resend confirmation email'}
+                  </button>
+                </div>
+              )}
               <p className="text-muted" style={{ fontSize: 12, marginTop: 6 }}>Paid is set only after Paystack verifies the charge. Staff can mark paid orders delivered, or pending orders failed.</p>
             </div>
             <div className="dialog-actions">
