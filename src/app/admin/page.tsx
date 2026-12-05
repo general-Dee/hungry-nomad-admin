@@ -44,6 +44,8 @@ export default function AdminDashboard() {
   const [paidCount, setPaidCount] = useState(0);
   const [totalRevenue, setTotalRevenue] = useState(0);
   const [totalOrders, setTotalOrders] = useState(0);
+  // Paid on Paystack (last 7 days) but not marked paid; null until loaded / when not set up.
+  const [unconfirmed, setUnconfirmed] = useState<{ count: number; ids: string[] } | null>(null);
   const [recentOrders, setRecentOrders] = useState<RecentOrder[]>([]);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
   const [range, setRange] = useState<SalesRange>('7d');
@@ -82,6 +84,16 @@ export default function AdminDashboard() {
       .order('created_at', { ascending: false })
       .limit(5);
     setRecentOrders(recent || []);
+
+    try {
+      const res = await fetch('/api/admin/pending-payments', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = (await res.json()) as { configured?: boolean; paid_not_confirmed?: number; orders?: { order_id: string }[]; error?: string };
+        setUnconfirmed(data.configured && !data.error ? { count: data.paid_not_confirmed ?? 0, ids: (data.orders || []).map((o) => o.order_id) } : null);
+      }
+    } catch {
+      /* card is best-effort */
+    }
 
     setLastUpdated(new Date());
 
@@ -208,6 +220,17 @@ export default function AdminDashboard() {
           <div className="stat-label">Paid, not delivered</div>
           <div className="stat-value">{paidCount}</div>
         </div>
+        {unconfirmed && (
+          <div className="stat-card" title={unconfirmed.ids.length ? `Orders: ${unconfirmed.ids.map((id) => `#${id}`).join(', ')}` : undefined}>
+            <div className="stat-label">Paid on Paystack, not confirmed</div>
+            <div className={unconfirmed.count > 0 ? 'stat-value accent' : 'stat-value'}>{unconfirmed.count}</div>
+            {unconfirmed.count > 0 && (
+              <p className="text-muted" style={{ fontSize: 12, margin: 'var(--space-1) 0 0' }}>
+                Orders {unconfirmed.ids.slice(0, 6).map((id) => `#${id}`).join(', ')}{unconfirmed.ids.length > 6 ? '…' : ''} (last 7 days)
+              </p>
+            )}
+          </div>
+        )}
         <div className="stat-card">
           <div className="stat-label">Total Orders</div>
           <div className="stat-value">{totalOrders}</div>
